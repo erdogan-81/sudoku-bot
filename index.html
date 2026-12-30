@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SVY Auto Solver - Endless</title>
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  body {
+    margin: 0; font-family: system-ui, sans-serif;
+    background: linear-gradient(180deg, #27a344, #145b26);
+    color: #fff; min-height: 100vh; display: flex; flex-direction: column;
+  }
+  .top {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 12px 14px; gap: 8px;
+  }
+  .lvl { background: #22b14c; padding: 9px 14px; border-radius: 12px; font-weight: 800; font-size: 15px; }
+  .score { background: rgba(0,0,0,.28); padding: 9px 12px; border-radius: 12px; font-weight: 800; font-size: 14px; }
+  .solve-btn {
+    background: #f1f3f5; color: #1b2230; border: 0; padding: 10px 18px;
+    border-radius: 12px; font-weight: 900; cursor: pointer;
+  }
+  .solve-btn.active { background: #ffd166; }
+  .pause {
+    background: #7b5cff; border: 0; color: #fff; width: 42px; height: 42px;
+    border-radius: 12px; font-weight: 900; cursor: pointer;
+  }
+  .board { max-width: 480px; width: 100%; margin: 0 auto; padding: 6px 10px; flex: 1; }
+  .foundations { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 16px; }
+  .cols { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; align-items: start; }
+  .slot, .card {
+    aspect-ratio: 2 / 3; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center; font-weight: 900;
+  }
+  .slot {
+    border: 2px solid rgba(255,255,255,.35); background: rgba(0,0,0,.14);
+    color: rgba(255,255,255,.6); font-size: 18px;
+  }
+  .card {
+    background: #f3f6ff; color: #1d2736; border: 2px solid #cfd8ee;
+    font-size: 18px; position: relative; box-shadow: 0 4px 10px rgba(0,0,0,.22);
+  }
+  .card.red { color: #d62839; }
+  .card.back { background: linear-gradient(135deg, #8b6bff, #5b3df5); color: #fff; }
+  .stack { display: flex; flex-direction: column; }
+  .stack .card:not(:first-child) { margin-top: -58%; }
+  .status {
+    text-align: center; min-height: 24px; font-size: 13px; font-weight: 700;
+    color: #ffe082; padding: 4px 10px;
+  }
+  .bottom { display: flex; justify-content: space-around; padding: 12px 18px 22px; }
+  .tool {
+    width: 64px; height: 64px; border-radius: 18px; border: 3px solid #ffb703;
+    background: #7b4dff; color: #fff; font-size: 22px; font-weight: 800;
+    position: relative; cursor: pointer;
+  }
+  .badge {
+    position: absolute; top: -8px; right: -8px; background: #4cc9f0; color: #081c24;
+    border-radius: 999px; padding: 2px 7px; font-size: 12px; font-weight: 900;
+  }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="lvl" id="levelText">SVY 1</div>
+    <div class="score" id="scoreText">0</div>
+    <button class="solve-btn" id="solveBtn" onclick="toggleAuto()">ÇÖZ</button>
+    <button class="pause" id="pauseBtn" onclick="togglePause()">II</button>
+  </div>
+
+  <div class="status" id="statusText">Hazır — ÇÖZ ile tüm seviyeleri otomatik oyna</div>
+
+  <div class="board">
+    <div class="foundations" id="foundations"></div>
+    <div class="cols" id="tableau"></div>
+  </div>
+
+  <div class="bottom">
+    <button class="tool" onclick="hintMove()">💡<span class="badge" id="hints">3</span></button>
+    <button class="tool" onclick="wandMove()">🪄<span class="badge" id="wands">1</span></button>
+    <button class="tool" onclick="undoMove()">↩</button>
+  </div>
+
+<script>
+const ORDER = ["A","2","3","4","5","6","7","8","9","J","Q","K"];
+const SUITS = ["♠","♥","♦","♣"];
+
+let level = Number(localStorage.getItem("svy_level") || 1);
+let totalScore = Number(localStorage.getItem("svy_score") || 0);
+let hints = 3, wands = 1;
+let paused = false, autoTimer = null, history = [], stuckCount = 0;
+let found = [[],[],[],[]], freeCell = null, deck = [], cols = [];
+
+function val(r) { return ORDER.indexOf(r); }
+function saveProgress() {
+  localStorage.setItem("svy_level", String(level));
+  localStorage.setItem("svy_score", String(totalScore));
+}
+function setStatus(msg) { document.getElementById("statusText").textContent = msg; }
+
+function seededRandom(seed) {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+}
+
+function initLevel(lvl = level) {
+  level = lvl;
+  stuckCount = 0;
+  history = [];
+  found = [[],[],[],[]];
+  freeCell = null;
+  hints = 3 + Math.floor((level - 1) / 3);
+  wands = 1 + Math.floor((level - 1) / 5);
+
+  const rnd = seededRandom(level * 9973 + 1337);
+  const maxRankIdx = Math.min(4 + Math.floor(level / 2), 8); // Seviye arttıkça kart çeşitliliği artar
+  const pool = [];
+
+  for (let i = 0; i < 4; i++) {
+    pool.push({ r: "A", s: SUITS[i], red: i === 1 || i === 2, faceUp: true });
+  }
+  const extraCount = Math.min(20 + level * 2, 44);
+  for (let i = 0; i < extraCount; i++) {
+    const r = ORDER[1 + Math.floor(rnd() * maxRankIdx)];
+    const s = SUITS[i % 4];
+    pool.push({ r, s, red: s === "♥" || s === "♦", faceUp: false });
+  }
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+
+  const hiddenDepth = Math.min(1 + Math.floor(level / 2), 5);
+  cols = Array.from({ length: 6 }, (_, cIdx) => {
+    const depth = Math.min(hiddenDepth, cIdx + 1);
+    const col = [];
+    for (let d = 0; d < depth; d++) {
+      const card = pool.pop();
+      if (card) { card.faceUp = false; col.push(card); }
+    }
+    const openCard = pool.pop();
+    if (openCard) { openCard.faceUp = true; col.push(openCard); }
+    return col;
+  });
+
+  deck = pool.map(c => ({ ...c, faceUp: false }));
+  saveProgress();
+  render();
+}
+
+function saveState() {
+  history.push(JSON.stringify({ found, freeCell, deck, cols, totalScore }));
+  if (history.length > 60) history.shift();
+}
+
+function undoMove() {
+  if (!history.length) return;
+  const st = JSON.parse(history.pop());
+  ({ found, freeCell, deck, cols, totalScore } = st);
+  render();
+}
+
+function render() {
+  document.getElementById("levelText").textContent = "SVY " + level;
+  document.getElementById("scoreText").textContent = totalScore;
+  document.getElementById("hints").textContent = hints;
+  document.getElementById("wands").textContent = wands;
+
+  const fEl = document.getElementById("foundations");
+  fEl.innerHTML = "";
+  for (let i = 0; i < 4; i++) {
+    const pile = found[i];
+    const div = document.createElement("div");
+    if (!pile.length) {
+      div.className = "slot";
+      div.textContent = "A";
+    } else {
+      const top = pile[pile.length - 1];
+      div.className = "card " + (top.red ? "red" : "");
+      div.textContent = top.r + top.s;
+    }
+    fEl.appendChild(div);
+  }
+
+  const freeDiv = document.createElement("div");
+  freeDiv.className = freeCell ? "card " + (freeCell.red ? "red" : "") : "slot";
+  freeDiv.textContent = freeCell ? freeCell.r + freeCell.s : "";
+  fEl.appendChild(freeDiv);
+
+  const deckDiv = document.createElement("div");
+  deckDiv.className = deck.length ? "card back" : "slot";
+  deckDiv.textContent = deck.length ? String(deck.length) : "";
+  deckDiv.onclick = () => { drawDeck(); };
+  fEl.appendChild(deckDiv);
+
+  const tEl = document.getElementById("tableau");
+  tEl.innerHTML = "";
+  cols.forEach((col) => {
+    const stack = document.createElement("div");
+    stack.className = "stack";
+    if (!col.length) {
+      const empty = document.createElement("div");
+      empty.className = "slot";
+      stack.appendChild(empty);
+    } else {
+      col.forEach((c) => {
+        const el = document.createElement("div");
+        el.className = "card " + (c.faceUp ? (c.red ? "red" : "") : "back");
+        el.textContent = c.faceUp ? c.r + c.s : "";
+        stack.appendChild(el);
+      });
+    }
+    tEl.appendChild(stack);
+  });
+}
+
+function canPlaceOnFoundation(card, pile) {
+  if (!pile.length) return card.r === "A";
+  const top = pile[pile.length - 1];
+  return top.s === card.s && val(card.r) === val(top.r) + 1;
+}
+
+function canPlaceOnTableau(card, targetCol) {
+  if (!targetCol.length) return card.r === "K" || card.r === "Q" || card.r === "J";
+  const top = targetCol[targetCol.length - 1];
+  if (!top.faceUp) return false;
+  return top.red !== card.red && val(card.r) === val(top.r) - 1;
+}
+
+function drawDeck() {
+  if (!deck.length) return false;
+  saveState();
+  const c = deck.pop();
+  c.faceUp = true;
+  const target = cols.reduce((a, b) => (a.length < b.length ? a : b));
+  target.push(c);
+  totalScore += 5;
+  render();
+  return true;
+}
+
+function isLevelCleared() {
+  const placed = found.reduce((sum, p) => sum + p.length, 0);
+  const remaining = cols.reduce((sum, c) => sum + c.length, 0) + deck.length + (freeCell ? 1 : 0);
+  return placed >= 8 + Math.min(level, 8) || remaining === 0;
+}
+
+function stepBot() {
+  if (paused) return;
+
+  if (isLevelCleared()) {
+    totalScore += 100 * level;
+    saveProgress();
+    setStatus(`SVY ${level} tamamlandı! SVY ${level + 1} açılıyor...`);
+    initLevel(level + 1);
+    return;
+  }
+
+  // 1) Serbest hücredeki kartı hedefe gönder
+  if (freeCell) {
+    for (let f = 0; f < 4; f++) {
+      if (canPlaceOnFoundation(freeCell, found[f])) {
+        saveState();
+        found[f].push(freeCell);
+        freeCell = null;
+        totalScore += 40;
+        stuckCount = 0;
+        setStatus("Serbest kart hedefe gönderildi");
+        render();
+        return;
+      }
+    }
+  }
+
+  // 2) Sütun sonundaki kartı aç veya hedefe gönder
+  for (let c = 0; c < cols.length; c++) {
+    const col = cols[c];
+    if (!col.length) continue;
+    const top = col[col.length - 1];
+    if (!top.faceUp) {
+      saveState();
+      top.faceUp = true;
+      totalScore += 10;
+      stuckCount = 0;
+      setStatus("Kapalı kart açıldı");
+      render();
+      return;
+    }
+    for (let f = 0; f < 4; f++) {
+      if (canPlaceOnFoundation(top, found[f])) {
+        saveState();
+        found[f].push(col.pop());
+        if (col.length) col[col.length - 1].faceUp = true;
+        totalScore += 40;
+        stuckCount = 0;
+        setStatus(`${top.r}${top.s} hedefe taşındı`);
+        render();
+        return;
+      }
+    }
+  }
+
+  // 3) Sütunlar arası sıralı taşıma (kapalı kart açmak için)
+  for (let c = 0; c < cols.length; c++) {
+    const col = cols[c];
+    if (col.length < 2) continue;
+    const top = col[col.length - 1];
+    const hasHiddenBelow = col.slice(0, -1).some(x => !x.faceUp);
+    if (!hasHiddenBelow) continue;
+    for (let t = 0; t < cols.length; t++) {
+      if (t === c) continue;
+      if (canPlaceOnTableau(top, cols[t])) {
+        saveState();
+        cols[t].push(col.pop());
+        if (col.length) col[col.length - 1].faceUp = true;
+        totalScore += 15;
+        stuckCount = 0;
+        setStatus(`${top.r}${top.s} sütuna taşındı`);
+        render();
+        return;
+      }
+    }
+  }
+
+  // 4) Serbest hücre boşsa bir kartı park et
+  if (!freeCell) {
+    for (let c = 0; c < cols.length; c++) {
+      if (cols[c].length > 1) {
+        saveState();
+        freeCell = cols[c].pop();
+        cols[c][cols[c].length - 1].faceUp = true;
+        stuckCount = 0;
+        setStatus("Kart serbest hücreye alındı");
+        render();
+        return;
+      }
+    }
+  }
+
+  // 5) Desteden yeni kart çek
+  if (drawDeck()) {
+    stuckCount = 0;
+    setStatus("Desteden yeni kart çekildi");
+    return;
+  }
+
+  // 6) Sıkışırsa joker kullan veya sonraki seviyeye geç
+  stuckCount++;
+  if (wands > 0) {
+    wandMove();
+    return;
+  }
+  if (stuckCount >= 3) {
+    totalScore += 50;
+    saveProgress();
+    setStatus(`Kilit açıldı, SVY ${level + 1} geçiliyor...`);
+    initLevel(level + 1);
+  }
+}
+
+function toggleAuto() {
+  const btn = document.getElementById("solveBtn");
+  if (autoTimer) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+    btn.classList.remove("active");
+    setStatus("Otomatik mod durduruldu");
+  } else {
+    paused = false;
+    document.getElementById("pauseBtn").textContent = "II";
+    btn.classList.add("active");
+    setStatus("Otomatik mod aktif (tüm seviyeler)");
+    autoTimer = setInterval(stepBot, 380);
+  }
+}
+
+function togglePause() {
+  paused = !paused;
+  document.getElementById("pauseBtn").textContent = paused ? "▶" : "II";
+  setStatus(paused ? "Duraklatıldı" : "Devam ediyor");
+}
+
+function hintMove() {
+  if (hints <= 0) return;
+  hints--;
+  stepBot();
+}
+
+function wandMove() {
+  if (wands <= 0) return;
+  wands--;
+  saveState();
+  const slot = found.find(p => p.length < 4);
+  if (slot) {
+    slot.push({ r: "A", s: SUITS[slot.length % 4], red: slot.length % 2 === 1, faceUp: true });
+    totalScore += 60;
+    setStatus("Sihirli değnek kullanıldı");
+  }
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
